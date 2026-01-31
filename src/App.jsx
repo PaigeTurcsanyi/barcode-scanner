@@ -17,8 +17,10 @@ function App() {
   const [manualBarcode, setManualBarcode] = useState('')
   const [showManualBarcode, setShowManualBarcode] = useState(false)
 
-  const FATSECRET_CLIENT_ID = 'ce11b62f90724e579666a1889bbf246e'
-  const FATSECRET_CLIENT_SECRET = '1f598a20155b41f79e9593c5cd641e83'
+  const FATSECRET_CLIENT_ID = import.meta.env.VITE_FATSECRET_CLIENT_ID
+  const FATSECRET_CLIENT_SECRET = import.meta.env.VITE_FATSECRET_CLIENT_SECRET
+  const EDAMAM_APP_ID = import.meta.env.VITE_EDAMAM_APP_ID
+  const EDAMAM_APP_KEY = import.meta.env.VITE_EDAMAM_APP_KEY
 
   const analyzeIngredients = async (ingredientsText) => {
     if (!ingredientsText) return null
@@ -89,7 +91,13 @@ function App() {
   }
 
   const fetchFatSecret = async (barcode) => {
+    if (!FATSECRET_CLIENT_ID || !FATSECRET_CLIENT_SECRET) {
+      console.warn("FatSecret keys missing. Set VITE_FATSECRET_CLIENT_ID and VITE_FATSECRET_CLIENT_SECRET in .env")
+      return null
+    }
+
     try {
+      console.log("FatSecret: querying barcode", barcode)
       const oauth = OAuth({
         consumer: {
           key: FATSECRET_CLIENT_ID,
@@ -122,10 +130,17 @@ function App() {
         body: params.toString()
       })
 
+      if (!response.ok) {
+        const errorText = await response.text()
+        console.error("FatSecret barcode lookup failed:", response.status, errorText)
+        return null
+      }
+
       const data = await response.json()
       
       if (data.food_id && data.food_id.value) {
         const foodId = data.food_id.value
+        console.log("FatSecret: found food_id", foodId)
         
         const detailRequestData = {
           url: 'https://platform.fatsecret.com/rest/server.api',
@@ -149,6 +164,12 @@ function App() {
           body: detailParams.toString()
         })
 
+        if (!detailResponse.ok) {
+          const errorText = await detailResponse.text()
+          console.error("FatSecret food.get.v2 failed:", detailResponse.status, errorText)
+          return null
+        }
+
         const foodData = await detailResponse.json()
         
         if (foodData.food) {
@@ -163,9 +184,48 @@ function App() {
         }
       }
       
+      console.log("FatSecret: no food_id for barcode", barcode)
       return null
     } catch (error) {
       console.error("FatSecret error:", error)
+      return null
+    }
+  }
+
+  const fetchEdamam = async (barcode) => {
+    if (!EDAMAM_APP_ID || !EDAMAM_APP_KEY) {
+      console.warn("Edamam keys missing. Set VITE_EDAMAM_APP_ID and VITE_EDAMAM_APP_KEY in .env")
+      return null
+    }
+
+    try {
+      console.log("Edamam: querying barcode", barcode)
+      const response = await fetch(
+        `https://api.edamam.com/api/food-database/v2/parser?upc=${barcode}&app_id=${EDAMAM_APP_ID}&app_key=${EDAMAM_APP_KEY}`
+      )
+      if (!response.ok) {
+        const errorText = await response.text()
+        console.error("Edamam lookup failed:", response.status, errorText)
+        return null
+      }
+
+      const data = await response.json()
+      
+      if (data.hints && data.hints.length > 0) {
+        const food = data.hints[0].food
+        return {
+          product: {
+            product_name: food.label,
+            brands: food.brand || null,
+            ingredients_text: food.ingredients ? food.ingredients.map(i => i.text).join(', ') : null,
+            image_url: food.image || null
+          }
+        }
+      }
+      
+      return null
+    } catch (error) {
+      console.error("Edamam error:", error)
       return null
     }
   }
@@ -259,6 +319,25 @@ function App() {
         console.log("FatSecret failed")
       }
     }
+
+    // Try Edamam
+    if (!foundProduct) {
+      try {
+        const edamamData = await fetchEdamam(barcodeNumber)
+        
+        if (edamamData && edamamData.product) {
+          setProductData(edamamData)
+          setProductSource('Edamam (Premium Food Database)')
+          
+          if (edamamData.product.ingredients_text) {
+            await analyzeIngredients(edamamData.product.ingredients_text)
+            foundProduct = true
+          }
+        }
+      } catch (error) {
+        console.log("Edamam failed")
+      }
+    }
     
     if (!foundProduct) {
       setShowManualInput(true)
@@ -340,7 +419,7 @@ function App() {
             Your Natural Health Guardian
           </p>
           <p className="text-center text-sm text-green-100">
-            🍃 Powered by Health Canada Guidelines • 🔬 4 Database Coverage • 💚 Your Wellness Matters
+            🍃 Powered by Health Canada Guidelines • 🔬 5 Database Coverage • 💚 Your Wellness Matters
           </p>
         </div>
       </div>
